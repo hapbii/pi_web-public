@@ -102,3 +102,44 @@ class DashboardTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.store.save(b"test")
         self.assertEqual(list(self.store.folder.iterdir()), [])
+
+
+class ShutdownTest(unittest.TestCase):
+    def setUp(self):
+        self.stop = Mock()
+        app = create_app(None, None, Mock(), {}, None, self.stop)
+        self.client = app.test_client()
+        self.headers = {"Origin": "http://localhost", "X-Pi-Action": "shutdown"}
+
+    def test_app_only_after_response(self):
+        response = self.client.post("/shutdown/app", headers=self.headers)
+        self.assertEqual(response.status_code, 202)
+        self.stop.assert_not_called()
+        response.close()
+        self.stop.assert_called_once_with("app")
+        self.assertEqual(self.client.post("/shutdown/app", headers=self.headers).status_code, 409)
+
+    @patch("app.can_power_off", return_value=True)
+    def test_poweroff(self, allowed):
+        response = self.client.post("/shutdown/poweroff", headers=self.headers)
+        self.assertEqual(response.status_code, 202)
+        response.close()
+        self.stop.assert_called_once_with("poweroff")
+
+    @patch("app.can_power_off", return_value=False)
+    def test_denied_keeps_server_alive(self, allowed):
+        response = self.client.post("/shutdown/poweroff", headers=self.headers)
+        self.assertEqual(response.status_code, 503)
+        response.close()
+        self.stop.assert_not_called()
+
+    @patch("app.permitted_host", return_value="192.0.2.3")
+    def test_access(self, host):
+        self.assertEqual(self.client.get("/shutdown/app").status_code, 405)
+        self.assertEqual(self.client.post("/shutdown/app").status_code, 403)
+        other = dict(self.headers, Origin="https://example.org")
+        self.assertEqual(self.client.post("/shutdown/app", headers=other).status_code, 403)
+        response = self.client.post("/shutdown/app", headers=self.headers,
+                                    environ_overrides={"REMOTE_ADDR": "192.0.2.4"})
+        self.assertEqual(response.status_code, 403)
+        self.stop.assert_not_called()

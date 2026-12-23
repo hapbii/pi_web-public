@@ -168,21 +168,22 @@ $("#show").onclick = () => {
 };
 const camera = $("#cam");
 let retryTimer, pollTimer, lastStorage = Date.now();
-let polling = false;
+let polling = false, stopped = false;
 function connect() {
   clearTimeout(retryTimer);
-  if (!document.hidden) camera.src = camera.dataset.src;
+  if (!stopped && !document.hidden) camera.src = camera.dataset.src;
 }
 camera.onerror = () => {
   clearTimeout(retryTimer);
-  if (!document.hidden) retryTimer = setTimeout(connect, 2000);
+  if (!stopped && !document.hidden) retryTimer = setTimeout(connect, 2000);
 };
 
 async function poll() {
-  if (document.hidden || polling) return;
+  if (stopped || document.hidden || polling) return;
   polling = true;
   try {
     const s = await api("/status");
+    if (stopped) return;
     $("#dist").textContent = s.distance;
     paint(s);
     if (Date.now() - lastStorage >= 10000 && !dialog.open) {
@@ -195,10 +196,11 @@ async function poll() {
     $("#alarmState").textContent = "연결 대기 중";
   } finally {
     polling = false;
-    if (!document.hidden) pollTimer = setTimeout(poll, 250);
+    if (!stopped && !document.hidden) pollTimer = setTimeout(poll, 250);
   }
 }
 function visibility() {
+  if (stopped) return;
   clearTimeout(pollTimer);
   clearTimeout(retryTimer);
   if (document.hidden) {
@@ -210,3 +212,55 @@ function visibility() {
 }
 document.addEventListener("visibilitychange", visibility);
 visibility();
+
+const shutdownDialog = $("#shutdownDialog");
+const shutdownButtons = shutdownDialog.querySelectorAll("[data-stop]");
+$("#settings").onclick = () => {
+  $("#shutdownError").textContent = "";
+  shutdownDialog.showModal();
+};
+shutdownDialog.onclick = event => {
+  if (event.target !== shutdownDialog) return;
+  const r = shutdownDialog.getBoundingClientRect();
+  if (event.clientX < r.left || event.clientX > r.right ||
+      event.clientY < r.top || event.clientY > r.bottom) shutdownDialog.close();
+};
+
+async function requestShutdown(action) {
+  const power = action === "poweroff";
+  const prompt = power
+    ? "프로그램과 라즈베리파이를 모두 종료할까요? SSH도 끊기며 다시 사용하려면 전원을 켜야 합니다."
+    : "프로그램만 종료할까요? 감지와 촬영이 중단되며 라즈베리파이는 켜져 있습니다.";
+  if (!window.confirm(prompt)) return;
+  shutdownButtons.forEach(button => button.disabled = true);
+  try {
+    const response = await fetch("/shutdown/" + action, {
+      method: "POST",
+      headers: {"X-Pi-Action": "shutdown"},
+      signal: AbortSignal.timeout(8000)
+    });
+    if (response.status !== 202) {
+      const result = await response.json();
+      $("#shutdownError").textContent = result.error || "종료 요청을 처리하지 못했습니다.";
+      return;
+    }
+    stopped = true;
+    clearTimeout(pollTimer);
+    clearTimeout(retryTimer);
+    galleryRequest?.abort();
+    camera.removeAttribute("src");
+    shutdownDialog.close();
+    const notice = document.createElement("p");
+    notice.setAttribute("role", "status");
+    notice.textContent = power ? "프로그램과 라파 종료를 요청했습니다." :
+      "프로그램 종료를 요청했습니다. 서버를 다시 실행한 뒤 새로고침하세요.";
+    document.body.replaceChildren(notice);
+  } catch {
+    $("#shutdownError").textContent = "응답을 확인하지 못했습니다. 장치 상태를 확인하세요.";
+  } finally {
+    shutdownButtons.forEach(button => button.disabled = false);
+  }
+}
+shutdownButtons.forEach(button => {
+  button.onclick = () => requestShutdown(button.dataset.stop);
+});

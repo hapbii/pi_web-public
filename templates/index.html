@@ -40,6 +40,14 @@ dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);bor
 dialog::backdrop{background:#07150d99}
 dialog input,dialog select{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}
 #deleteResult{display:block;margin-top:6px}
+.control-title{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.control-title h2{margin:0}
+#settings{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border-color:var(--line)}
+#settings:hover{background:var(--board);color:white}
+#shutdownDialog{width:min(320px,82vw)}
+#shutdownDialog button{width:100%;margin-top:10px;font-weight:600}
+#shutdownError:empty{display:none}
+#shutdownError{margin-bottom:0}
 </style>
 </head>
 <body>
@@ -71,7 +79,21 @@ dialog input,dialog select{font:inherit;padding:8px;max-width:100%;box-sizing:bo
   </dialog>
 </section>
 <section>
-  <h2>출력장치 제어</h2>
+  <div class="control-title">
+    <h2>출력장치 제어</h2>
+    <button id="settings" aria-label="설정" title="설정" aria-haspopup="dialog" aria-controls="shutdownDialog">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10 2h4l.5 2.5 2 .8 2.1-1.4 2.8 2.8-1.4 2.1.8 2 2.2.5v4l-2.2.5-.8 2 1.4 2.1-2.8 2.8-2.1-1.4-2 .8-.5 2.5h-4l-.5-2.5-2-.8-2.1 1.4-2.8-2.8L4 17.8l-.8-2L1 15.3v-4l2.2-.5.8-2-1.4-2.1 2.8-2.8 2.1 1.4 2-.8Z" transform="translate(1.2 .03) scale(.9)"/>
+        <circle cx="12" cy="12" r="3.5"/>
+      </svg>
+    </button>
+  </div>
+  <dialog id="shutdownDialog" aria-labelledby="shutdownTitle">
+    <h2 id="shutdownTitle" tabindex="-1" autofocus>종료 설정</h2>
+    <button data-stop="app">프로그램만 종료</button>
+    <button data-stop="poweroff" class="danger">프로그램 종료 및 라파 종료</button>
+    <p id="shutdownError" role="alert"></p>
+  </dialog>
   <div class="device" data-d="red" style="--c:#e5484d">
     <span class="dot"></span>Red LED
     <div class="row"><button data-a="on">켜기</button><button data-a="off">끄기</button></div>
