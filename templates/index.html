@@ -46,12 +46,15 @@ dialog input,dialog select{font:inherit;padding:8px;max-width:100%;box-sizing:bo
 <h1>라파 제어판</h1>
 <main>
 <section>
-  <div class="preview"><img id="cam" src="/video" alt="실시간 카메라 화면"><div id="boxes" aria-hidden="true"></div></div>
+  <div class="preview"><img id="cam" data-src="/video" alt="실시간 카메라 화면"><div id="boxes" aria-hidden="true"></div></div>
   <div class="row">
     <button id="shot">사진 촬영 및 저장</button>
     <button id="show">저장된 사진 보기</button>
   </div>
   <div id="gallery" hidden></div>
+  <div id="pages" hidden>
+    <button id="prev">이전</button> <span id="page"></span> <button id="next">다음</button>
+  </div>
   <div class="row">초음파 거리 <span id="dist">--</span> cm</div>
   <div class="storage">
     <strong>사진 저장 경로</strong><code id="path">불러오는 중…</code>
@@ -88,130 +91,6 @@ dialog input,dialog select{font:inherit;padding:8px;max-width:100%;box-sizing:bo
 </section>
 </main>
 <p id="msg" role="status"></p>
-<script>
-const $ = s => document.querySelector(s);
-async function api(url, method = "GET") {
-  try {
-    const r = await fetch(url, {method});
-    if (!r.ok) throw new Error(r.status);
-    return await r.json();
-  } catch (e) {
-    $("#msg").textContent = "라파와 통신하지 못했어요. app.py가 켜져 있는지 확인하세요.";
-    throw e;
-  }
-}
-let lastPhoto;
-function paint(s) {
-  $("#shot").disabled = !s.camera_ok;
-  $("#alarmState").textContent = s.alarm_state + (s.buzzer ? " · 소리 켜짐" : " · 무음");
-  $("#beep").disabled = !s.buzzer;
-  const layer = $("#boxes");
-  layer.style.setProperty("--mark", s.confirmed ? "#45ffab" : "#ffd65c");
-  layer.replaceChildren(...s.boxes.map(([x,y,w,h,score]) => {
-    const box = document.createElement("div");
-    box.className = "person";
-    Object.assign(box.style, {left:x*100+"%",top:y*100+"%",width:w*100+"%",height:h*100+"%"});
-    const tag = document.createElement("span");
-    tag.textContent = "사람 " + score + "%";
-    if (x > .75) Object.assign(tag.style,{left:"auto",right:"0"});
-    box.append(tag);
-    return box;
-  }));
-  if (s.last_photo && lastPhoto !== s.last_photo) {
-    $("#msg").textContent = "사람 감지 사진 저장 완료 · " + s.last_photo;
-    storage();
-    if (!$("#gallery").hidden) loadGallery();
-  }
-  lastPhoto = s.last_photo;
-  document.querySelectorAll(".device").forEach(el => {
-    const on = s[el.dataset.d];
-    el.classList.toggle("lit", on);
-    el.querySelector('[data-a="off"]').classList.toggle("active", !on);
-    el.querySelector('[data-a="on"]').classList.toggle("active", on);
-  });
-}
-document.querySelectorAll(".device [data-a]").forEach(b => b.onclick = async () =>
-  paint(await api(`/control/${b.closest(".device").dataset.d}/${b.dataset.a}`, "POST")));
-$("#beep").onclick = () => api("/beep", "POST");
-
-const dialog = $("#deleteDialog");
-let snapshot = [], selected = [], version = 0;
-async function storage() {
-  const id = ++version;
-  const info = await api("/photo-storage");
-  if (id !== version) return;
-  $("#path").textContent = info.path;
-  $("#usage").textContent = info.names.length + "장 · " + (info.size/1000000).toFixed(2) + " MB";
-  $("#cleanup").disabled = !info.names.length;
-  return info.names;
-}
-function previewDelete(reset=false) {
-  const files = snapshot.filter(n => $("#scope").value === "all" || n.startsWith("auto_"));
-  const input = $("#amount");
-  input.max = files.length;
-  if (reset) input.value = files.length || "";
-  $("#available").textContent = "/ " + files.length + "장";
-  selected = input.value && input.validity.valid ? files.slice(0, Number(input.value)) : [];
-  $("#confirmDelete").disabled = !selected.length;
-  $("#summary").textContent = selected.length ? "오래된 사진 " + selected.length + "장을 영구 삭제합니다. 복구할 수 없습니다." : files.length ? "삭제할 장수를 확인하세요." : "삭제할 자동 촬영 사진이 없습니다.";
-}
-$("#cleanup").onclick = async () => {
-  const names = await storage();
-  if (!names?.length) return;
-  snapshot = names;
-  $("#scope").value = "auto";
-  previewDelete(true);
-  dialog.showModal();
-};
-$("#scope").onchange = () => previewDelete(true);
-$("#amount").oninput = () => previewDelete();
-$("#cancelDelete").onclick = () => dialog.close();
-$("#confirmDelete").onclick = async () => {
-  const names = selected.slice();
-  if (!names.length) return;
-  $("#confirmDelete").disabled = true;
-  try {
-    const res = await fetch("/photo-storage/delete", {method:"POST",headers:{"Content-Type":"application/json","X-Photo-Action":"delete"},body:JSON.stringify({names})});
-    if (!res.ok) throw Error();
-    $("#deleteResult").textContent = (await res.json()).deleted + "장을 삭제했습니다.";
-    $("#msg").textContent = "";
-  } catch {
-    $("#deleteResult").textContent = "삭제를 완료하지 못했습니다. 사진 목록을 다시 확인하세요.";
-  } finally {
-    dialog.close();
-    storage();
-    if (!$("#gallery").hidden) loadGallery();
-  }
-};
-storage();
-setInterval(() => { if (!dialog.open) storage(); }, 10000);
-async function loadGallery() {
-  const names = await api("/photos");
-  $("#gallery").innerHTML = names.length
-    ? names.map(n => `<a href="/photos/${n}" target="_blank"><img src="/photos/${n}" alt="${n}" loading="lazy"></a>`).join("")
-    : "아직 저장된 사진이 없어요.";
-}
-$("#shot").onclick = async () => {
-  const {name} = await api("/capture", "POST");
-  $("#msg").textContent = `${name} 저장했어요.`;
-  storage();
-    if (!$("#gallery").hidden) loadGallery();
-};
-$("#show").onclick = () => {
-  const g = $("#gallery");
-  g.hidden = !g.hidden;
-  $("#show").textContent = g.hidden ? "저장된 사진 보기" : "사진 닫기";
-  if (!g.hidden) loadGallery();
-};
-async function poll() {
-  try {
-    const s = await api("/status");
-    $("#dist").textContent = s.distance;
-    paint(s);
-  } catch (e) { $("#boxes").replaceChildren(); $("#alarmState").textContent = "연결 대기 중"; }
-  setTimeout(poll, 250);
-}
-poll();
-</script>
+<script src="/static/dashboard.js"></script>
 </body>
 </html>

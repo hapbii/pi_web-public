@@ -4,6 +4,9 @@ from pathlib import Path
 import logging
 from collections import deque
 
+from video_stream import MAX_AGE
+
+
 def make_detector():
     import cv2
     import numpy as np
@@ -24,6 +27,7 @@ def make_detector():
             boxes.append([b.origin_x/w, b.origin_y/h, b.width/w, b.height/h,
                           round(item.categories[0].score*100)])
         return boxes
+    detect.close = detector.close
     return detect
 
 REENTRY_SCORE = 60
@@ -32,6 +36,7 @@ REARM_SECONDS = 2
 class Alarm:
     def __init__(self, stream, buzzer, save):
         self.stream, self.buzzer, self.save = stream, buzzer, save
+        self.stopping = threading.Event()
         self.sound_enabled = False
         self.after = 0
         self.reentry = False
@@ -50,8 +55,8 @@ class Alarm:
     def status(self):
         with self.lock:
             now = time.monotonic()
-            live = now-self.stream.stamp < 2
-            fresh = live and now-self.checked < 2
+            live = self.stream.latest()[1] is not None
+            fresh = live and now - self.checked < MAX_AGE
             if self.error:
                 label = self.error
             elif not live:
@@ -72,7 +77,7 @@ class Alarm:
             return dict(buzzer=self.sound_enabled, camera_ok=live, last_photo=self.last_photo,
                         alarm_error=self.error, alarm_state=label,
                         boxes=self.boxes if fresh else [],
-                        confirmed=self.last_seen is not None and self.checked == self.last_seen)
+                        confirmed=fresh and self.last_seen is not None and self.checked == self.last_seen)
 
     def beep(self):
         with self.lock:
@@ -83,48 +88,58 @@ class Alarm:
 
     def check(self, detect):
         with self.lock:
-            with self.stream.cond:
-                stamp, frame = self.stream.stamp, self.stream.frame
-            if not frame or stamp <= self.after or time.monotonic()-stamp > 2:
+            stamp, frame = self.stream.latest()
+            if not frame or stamp <= self.after:
                 return
             self.after = stamp
         found = detect(frame)
         with self.lock:
-            if time.monotonic()-stamp > 2:
+            if self.stopping.is_set() or time.monotonic() - stamp >= MAX_AGE:
                 return
-            if stamp-self.checked > 2:
+            if stamp - self.checked > MAX_AGE:
                 self.history.clear()
             self.checked = stamp
             self.boxes = found
-            strong = any(box[-1] >= REENTRY_SCORE for box in found)
-            if self.last_seen is not None:
-                if stamp - self.last_seen < REARM_SECONDS:
-                    if strong:
-                        self.last_seen = stamp
-                    return
-                # Expire before evaluating the first frame of a new visit.
-                self.last_seen = None
-                self.history.clear()
-
-            hit = strong if self.reentry else bool(found)
-            self.history.append(hit)
-            if hit and sum(self.history) >= 2:
-                self.reentry = True
-                self.last_seen = stamp
-                self.history.clear()
+            if self.should_capture(stamp, found):
                 self.beep()
                 self.last_photo = self.save(frame)
-                self.error = None
+            self.error = None
+
+    def should_capture(self, stamp, found):
+        strong = any(box[-1] >= REENTRY_SCORE for box in found)
+        if self.last_seen is not None:
+            if stamp - self.last_seen < REARM_SECONDS:
+                if strong:
+                    self.last_seen = stamp
+                return False
+            self.last_seen = None
+            self.history.clear()
+
+        hit = strong if self.reentry else bool(found)
+        self.history.append(hit)
+        if not hit or sum(self.history) < 2:
+            return False
+        self.reentry = True
+        self.last_seen = stamp
+        self.history.clear()
+        return True
+
+    def stop(self):
+        self.stopping.set()
 
     def run(self):
         detect = None
-        while True:
-            time.sleep(.15)
-            try:
-                if detect is None:
-                    detect = make_detector()
-                self.check(detect)
-            except Exception:
-                logging.exception("Person alarm failed")
-                self.error = "감지 또는 저장 오류"
-                time.sleep(3)
+        try:
+            while not self.stopping.wait(.15):
+                try:
+                    if detect is None:
+                        detect = make_detector()
+                    self.check(detect)
+                except Exception:
+                    logging.exception("Person alarm failed")
+                    with self.lock:
+                        self.error = "감지 또는 저장 오류"
+                    self.stopping.wait(3)
+        finally:
+            if detect is not None:
+                detect.close()

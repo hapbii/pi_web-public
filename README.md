@@ -136,7 +136,7 @@ python3 app.py
 
 ### 사진 보기와 정리
 
-**저장된 사진 보기**로 목록을 열고 사진을 누르면 원본이 열립니다. **사진 촬영 및 저장**은 수동 촬영입니다. 초음파 거리 아래에는 저장 경로, 사진 수, 총용량이 표시됩니다.
+**저장된 사진 보기**를 누르면 최신 사진부터 한 페이지에 최대 12장이 표시됩니다. 이전·다음 버튼으로 이동하고 사진을 누르면 원본이 열립니다. **사진 촬영 및 저장**은 수동 촬영입니다. 초음파 거리 아래에는 저장 경로, 사진 수, 총용량이 표시됩니다.
 
 **사진 삭제**를 누르면 기본으로 자동 촬영 사진만 선택합니다. 삭제할 장수를 정하면 오래된 것부터 지웁니다. ‘모든 사진’을 선택하면 수동 촬영분도 포함됩니다. 영구 삭제는 되돌릴 수 없으니 먼저 필요한 사진을 복사하세요. 저장 공간이 부족해도 자동 삭제되지는 않습니다.
 
@@ -155,6 +155,12 @@ python3 app.py
 
 ## 코드 살펴보기
 
-[app.py](app.py)는 카메라와 웹 서버, [person_alarm.py](person_alarm.py)는 사람 감지와 재촬영 조건, [passive_buzzer.py](passive_buzzer.py)는 부저 소리, [photo_store.py](photo_store.py)는 저장 용량과 삭제, [templates/index.html](templates/index.html)은 웹 화면을 담당합니다.
-
-실행 코드는 Raspberry Pi 4에서 사용한 버전입니다. 설치 확인 프로그램은 기존 장비에서 실행했습니다. 새 OS에서 설치 스크립트 전체를 처음부터 검증하지는 않았습니다.
+| 파일 | 하는 일 |
+|---|---|
+| [app.py](app.py) | 카메라와 GPIO를 준비하고 웹 요청을 처리합니다. |
+| [video_stream.py](video_stream.py) | 최신 영상 한 장을 웹 화면과 AI 분석에 함께 보냅니다. |
+| [person_alarm.py](person_alarm.py) | 사람을 감지하고 다시 촬영할 시점을 정합니다. |
+| [passive_buzzer.py](passive_buzzer.py) | 수동 부저의 소리와 간격을 조절합니다. |
+| [photo_store.py](photo_store.py) | 사진을 저장하고 목록, 용량, 삭제를 관리합니다. |
+| [templates/index.html](templates/index.html) · [static/dashboard.js](static/dashboard.js) | 제어판 화면과 버튼, 인식 박스, 갤러리를 담당합니다. |
+| [tests/test_dashboard.py](tests/test_dashboard.py) · [tools/check_memory.py](tools/check_memory.py) | 주요 기능을 시험하고 실행 중인 서버의 메모리 사용량을 확인합니다. |

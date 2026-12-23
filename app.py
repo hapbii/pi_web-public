@@ -1,127 +1,101 @@
-import io, os, time, threading
+"""Flask endpoints and ownership of Raspberry Pi resources."""
+import os
+import signal
 import sys
-venv = os.path.expanduser("~/class/vision/venv")
-if __name__ == "__main__" and sys.prefix != venv:
-    python = os.path.join(venv, "bin/python")
+import threading
+from contextlib import ExitStack
+from pathlib import Path
+
+VENV = Path.home() / "class/vision/venv"
+if __name__ == "__main__" and Path(sys.prefix) != VENV:
+    python = str(VENV / "bin/python")
     os.execv(python, [python, *sys.argv])
+
+from flask import Flask, Response, abort, jsonify, render_template
+
 from person_alarm import Alarm
-import photo_store
-from datetime import datetime
-from flask import Flask, Response, render_template, jsonify, send_from_directory, abort
-from gpiozero import LED, DistanceSensor
-from passive_buzzer import PassiveBuzzer
-from picamera2 import Picamera2
-from picamera2.encoders import MJPEGEncoder
-from picamera2.outputs import FileOutput
-
-# GPIO 번호(BCM). 배선에 맞게 수정
-leds = {"red": LED(17), "green": LED(22)}
-buzzer = PassiveBuzzer(23, frequency=2000)  # 수동 부저, 2 kHz
-sensor = DistanceSensor(echo=6, trigger=5, max_distance=4)
-
-PHOTO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "photos")
-os.makedirs(PHOTO_DIR, exist_ok=True)
+from photo_store import PhotoStore
+from video_stream import Stream
 
 
-class Stream(io.BufferedIOBase):
-    def __init__(self):
-        self.frame = None
-        self.stamp = 0
-        self.cond = threading.Condition()
+def create_app(stream, alarm, photos, leds, sensor):
+    app = Flask(__name__)
+    photos.register(app)
 
-    def write(self, buf):
-        with self.cond:
-            self.frame = bytes(buf)
-            self.stamp = time.monotonic()
-            self.cond.notify_all()
+    def state():
+        return {**{name: led.is_lit for name, led in leds.items()}, **alarm.status()}
 
+    @app.get("/")
+    def index():
+        return render_template("index.html")
 
-stream = Stream()
-camera = Picamera2()
-camera.configure(camera.create_video_configuration(main={"size": (1280, 960)}))
-camera.start_recording(MJPEGEncoder(), FileOutput(stream))
-lock = threading.Lock()
-app = Flask(__name__)
-photo_store.register(app, PHOTO_DIR, lock)
+    @app.get("/video")
+    def video():
+        return Response(stream.frames(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
-
-def frames():
-    while True:
-        with stream.cond:
-            stream.cond.wait()
-            frame = stream.frame
-        yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
-
-
-def save_frame(frame, prefix=""):
-    name = prefix + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".jpg"
-    path = os.path.join(PHOTO_DIR, name)
-    with lock:
-        with open(path + ".tmp", "wb") as f:
-            f.write(frame)
-        os.replace(path + ".tmp", path)
-    return name
-
-
-alarm = Alarm(stream, buzzer, lambda frame: save_frame(frame, "auto_"))
-threading.Thread(target=alarm.run, daemon=True).start()
-
-
-def state():
-    return {"red": leds["red"].is_lit, "green": leds["green"].is_lit,
-            **alarm.status()}
-
-@app.route("/")
-def index():
-    return render_template("index.html")
-
-
-@app.route("/video")
-def video():
-    return Response(frames(), mimetype="multipart/x-mixed-replace; boundary=frame")
-
-
-@app.post("/capture")
-def capture():
-    with stream.cond:
-        if not stream.frame or time.monotonic()-stream.stamp > 2:
+    @app.post("/capture")
+    def capture():
+        _, frame = stream.latest()
+        if not frame:
             return jsonify(error="영상 대기 중"), 503
-        frame = stream.frame
-    return jsonify(name=save_frame(frame))
+        return jsonify(name=photos.save(frame))
+
+    @app.get("/status")
+    def status():
+        return jsonify(distance=round(sensor.distance * 100, 1), **state())
+
+    @app.post("/control/<device>/<action>")
+    def control(device, action):
+        if action not in ("on", "off"):
+            abort(404)
+        if device == "buzzer":
+            alarm.switch(action == "on")
+        elif device in leds:
+            getattr(leds[device], action)()
+        else:
+            abort(404)
+        return jsonify(state())
+
+    @app.post("/beep")
+    def beep():
+        return jsonify(ok=alarm.beep())
+
+    return app
 
 
-@app.route("/photos")
-def photos():
-    return jsonify(sorted((f for f in os.listdir(PHOTO_DIR) if photo_store.pattern.fullmatch(f)), key=lambda n:n.removeprefix("auto_"), reverse=True))
+def terminate(signum, frame):
+    raise SystemExit(0)
 
 
-@app.route("/photos/<name>")
-def photo(name):
-    return send_from_directory(PHOTO_DIR, name)
+def main():
+    from gpiozero import LED, DistanceSensor
+    from picamera2 import Picamera2
+    from picamera2.encoders import MJPEGEncoder
+    from picamera2.outputs import FileOutput
+    from passive_buzzer import PassiveBuzzer
 
-
-@app.route("/status")
-def status():
-    return jsonify(distance=round(sensor.distance * 100, 1), **state())
-
-
-@app.post("/control/<device>/<action>")
-def control(device, action):
-    target = buzzer if device == "buzzer" else leds.get(device)
-    if target is None or action not in ("on", "off"):
-        abort(404)
-    if device == "buzzer":
-        alarm.switch(action == "on")
-    else:
-        getattr(target, action)()
-    return jsonify(state())
-
-
-@app.post("/beep")
-def beep():
-    return jsonify(ok=alarm.beep())
+    signal.signal(signal.SIGTERM, terminate)
+    photos = PhotoStore(Path(__file__).resolve().parent / "photos")
+    with ExitStack() as stack:
+        leds = {name: stack.enter_context(LED(pin))
+                for name, pin in (("red", 17), ("green", 22))}
+        sensor = stack.enter_context(DistanceSensor(echo=6, trigger=5, max_distance=4))
+        buzzer = PassiveBuzzer(23, frequency=2000)
+        stack.callback(buzzer.close)
+        stream = stack.enter_context(Stream())
+        camera = Picamera2()
+        stack.callback(camera.close)
+        camera.configure(camera.create_video_configuration(main={"size": (1280, 960)}))
+        camera.start_recording(MJPEGEncoder(), FileOutput(stream))
+        stack.callback(camera.stop_recording)
+        alarm = Alarm(stream, buzzer, photos.save_auto)
+        worker = threading.Thread(target=alarm.run, name="person-detector", daemon=True)
+        worker.start()
+        stack.callback(worker.join, 5)
+        stack.callback(alarm.stop)
+        app = create_app(stream, alarm, photos, leds, sensor)
+        app.run(host="0.0.0.0", port=5000, threaded=True, use_reloader=False)
 
 
 if __name__ == "__main__":
-    # debug=True 는 카메라를 두 번 열어서 오류가 남
-    app.run(host="0.0.0.0", port=5000, threaded=True)
+    main()

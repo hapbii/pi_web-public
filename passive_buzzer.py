@@ -36,3 +36,7 @@ class PassiveBuzzer:
                 self.output.off()
         finally:
             self.output.off()
+
+    def close(self):
+        self.off()
+        self.output.close()
