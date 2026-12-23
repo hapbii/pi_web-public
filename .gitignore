@@ -1,0 +1,15 @@
+photos/
+*.jpg
+*.jpeg
+*.h264
+*.mp4
+*.tflite
+*.log
+*.tmp
+.env*
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.lgd-*
+.DS_Store
